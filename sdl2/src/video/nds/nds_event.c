@@ -8,6 +8,12 @@
 #include <sys/mman.h>
 #include <dirent.h>
 #include <linux/input.h>
+#if defined(T113)
+#include "display.h"
+#include <errno.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#endif
 
 #if defined(UT)
 #include "unity_fixture.h"
@@ -32,7 +38,75 @@ extern nds_hook myhook;
 extern nds_video myvideo;
 extern nds_config myconfig;
 
-static const SDL_Scancode nds_key_code[] = {
+#if defined(T113)
+// Optional portrait touchscreen. Read the primary contact on the emulation
+// thread, so it cannot race the keyboard stylus position.
+static int touch_fd = -1;
+static struct input_absinfo axes[2];
+static int axis_code;
+
+static int read_axes(int code)
+{
+    axis_code = code;
+    for (int i = 0; i < 2; ++i) {
+        if (ioctl(touch_fd, EVIOCGABS(code + i), &axes[i]) < 0 ||
+            axes[i].maximum <= axes[i].minimum) return -1;
+    }
+    return 0;
+}
+
+static void open_touch(void)
+{
+    const char *path = getenv("NDS_TOUCH");
+    if (!path || !*path) return;
+    touch_fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (touch_fd < 0) {
+        perror(path);
+    } else if (read_axes(ABS_MT_POSITION_X) && read_axes(ABS_X)) {
+        fprintf(stderr, "No usable touch axes on %s\n", path);
+        close(touch_fd);
+        touch_fd = -1;
+    }
+}
+
+static int normalized_axis(struct input_absinfo a)
+{
+    if (a.value <= a.minimum) return 0;
+    if (a.value >= a.maximum) return 65535;
+    return (int64_t)(a.value - a.minimum) * 65535 / (a.maximum - a.minimum);
+}
+
+static void update_touch(void)
+{
+    static int slot, down, active;
+    struct input_event ev;
+    if (touch_fd < 0) return;
+    while (read(touch_fd, &ev, sizeof(ev)) == sizeof(ev)) {
+        if (ev.type == EV_KEY && ev.code == BTN_TOUCH && axis_code == ABS_X)
+            down = ev.value;
+        if (ev.type == EV_ABS) {
+            if (ev.code == ABS_MT_SLOT) slot = ev.value;
+            if (axis_code == ABS_MT_POSITION_X && slot != 0) continue;
+            if (ev.code == ABS_MT_TRACKING_ID) down = ev.value >= 0;
+            if (ev.code == axis_code || ev.code == axis_code + 1)
+                axes[ev.code - axis_code].value = ev.value;
+        }
+        if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+            if (myevent.mode == NDS_KEY_MODE && !myvideo.menu.sdl2.enable &&
+                !myvideo.menu.drastic.enable && down &&
+                display_touch(myconfig.layout.mode.sel, myhook.sdl->swap_screens,
+                              normalized_axis(axes[0]), normalized_axis(axes[1]),
+                              &myevent.touch.x, &myevent.touch.y)) {
+                myevent.input.touch_status = active = 1;
+            } else if (active) {
+                myevent.input.touch_status = active = 0;
+            }
+        }
+    }
+}
+#endif
+
+static const SDL_Keycode nds_key_code[KEY_BIT_LAST + 1] = {
     SDLK_UP,            // UP
     SDLK_DOWN,          // DOWN
     SDLK_LEFT,          // LEFT
@@ -395,9 +469,9 @@ static int handle_hotkey(void)
             load_menu_res();
 
             if (myvideo.menu.drastic.enable) {
-                SDL_SendKeyboardKey(SDL_PRESSED, SDLK_e);
+                SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_E);
                 usleep(100000);
-                SDL_SendKeyboardKey(SDL_RELEASED, SDLK_e);
+                SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_E);
             }
         }
         set_key_bit(KEY_BIT_Y, 0);
@@ -877,7 +951,9 @@ int input_handler(void *data)
 {
     int rk = 0;
     int rj = 0;
+#if !defined(T113)
     int sleep_us = 10000;
+#endif
     struct input_event ev = {{ 0 }};
 
     trace("call %s()\n", __func__);
@@ -898,7 +974,7 @@ int input_handler(void *data)
 
 #if defined(UT)
     myevent.thread.running = 0;
-#else
+#elif !defined(T113)
     myevent.thread.running = 1;
 
     myevent.sem = SDL_CreateSemaphore(1);
@@ -909,6 +985,17 @@ int input_handler(void *data)
 #endif
 
     while (myevent.thread.running) {
+#if defined(T113)
+        // Wait outside the input semaphore. The timeout bounds shutdown
+        // latency, while queued evdev events wake the thread immediately.
+        struct pollfd keypad = {myevent.fd, POLLIN, 0};
+        int ready = poll(&keypad, 1, 50);
+        if (!ready || (ready < 0 && errno == EINTR)) continue;
+        if (ready < 0 || !(keypad.revents & POLLIN)) {
+            error("T113 keypad disconnected\n");
+            break;
+        }
+#endif
         update_latest_keypad_value();
 
         SDL_SemWait(myevent.sem);
@@ -937,7 +1024,9 @@ int input_handler(void *data)
 
         SDL_SemPost(myevent.sem);
 
+#if !defined(T113)
         usleep(sleep_us);
+#endif
     }
     
     return 0;
@@ -983,6 +1072,13 @@ void init_event(void)
     myevent.keypad.load = -1;
     myevent.keypad.fast = -1;
     myevent.keypad.exit = -1;
+#if defined(T113)
+    myevent.keypad.t3d = -1;
+    myevent.sem = SDL_CreateSemaphore(1);
+    if (!myevent.sem) fatal("Failed to initialize input semaphore\n");
+    myevent.thread.running = 1;
+    open_touch();
+#endif
 
 #if defined(XT897) || defined(UT)
     myevent.keypad.save = DEV_KEY_CODE_SAVE;
@@ -1011,6 +1107,10 @@ TEST(sdl2_event, init_event)
 
 void quit_event(void)
 {
+#if defined(T113)
+    if (touch_fd >= 0) close(touch_fd);
+    touch_fd = -1;
+#endif
     trace("call %s()\n", __func__);
 
     myevent.thread.running = 0;
@@ -1450,6 +1550,9 @@ void prehook_platform_get_input(input_struct *input)
         }
     }
 
+#if defined(T113)
+    update_touch();
+#endif
     if (pre_key_bits != myevent.input.button_status) {
         pre_key_bits = myevent.input.button_status;
         if (input) {

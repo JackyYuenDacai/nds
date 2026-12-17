@@ -25,6 +25,10 @@
 #include "drastic.h"
 
 nds_hook myhook = { 0 };
+#if defined(T113)
+_Static_assert(sizeof(SDL_screen_struct) == 124, "DraStic SDL ABI mismatch");
+_Static_assert(sizeof(system_struct) == 0x2aeb000, "DraStic system ABI mismatch");
+#endif
 extern nds_config myconfig;
 extern int __vfprintf_chk(FILE *, int, const char *, va_list);
 
@@ -89,6 +93,7 @@ int set_fast_forward(uint8_t v)
 #endif
 
     *ff = 0xe3a03000 | v;
+    __builtin___clear_cache((char *)ff, (char *)(ff + 1));
     return 0;
 }
 
@@ -184,7 +189,7 @@ static int32_t prehook_load_state_index(
     );
 
     trace("state path=\"%s\", slot=\"%s\"\n", state_path, buf);
-    pfn((void *)myhook.system, buf, d0, d1, shot_only);
+    return pfn((void *)myhook.system, buf, d0, d1, shot_only);
 }
 
 #if defined(UT)
@@ -236,7 +241,7 @@ static int32_t prehook_save_state_index(
     );
 
     trace("state path=\"%s\", slot=\"%s\"\n", state_path, buf);
-    pfn((void *)myhook.system, state_path, buf, d0, d1);
+    return pfn((void *)myhook.system, state_path, buf, d0, d1);
 }
 
 #if defined(UT)
@@ -383,11 +388,11 @@ static void prehook_initialize_backup(
                     memset(
                         backup->dirty_page_bitmap + uVar3,
                         0xff,
-                        ((size + 0x3fff >> 0xe) - uVar3) * 4
+                        (((size + 0x3fff) >> 0xe) - uVar3) * 4
                     );
                 }
                 else {
-                    memset(backup, 0, size + 0x3fff >> 0xe);
+                    memset(backup, 0, (size + 0x3fff) >> 0xe);
                 }
             }
             strncpy(backup->file_path, data_file_name, 0x3ff);
@@ -604,6 +609,7 @@ int add_prehook(void *org, void *cb, uint8_t *restore)
         m[5] = c >> 8;
         m[6] = c >> 16;
         m[7] = c >> 24;
+        __builtin___clear_cache((char *)org, (char *)org + 8);
     }
 
     return r;
@@ -634,6 +640,7 @@ int restore_prehook(void *pfn, uint8_t *org)
 
     r = 0;
     memcpy(pfn, org, RESTORE_BUF_SIZE);
+    __builtin___clear_cache((char *)pfn, (char *)pfn + RESTORE_BUF_SIZE);
 
     return r;
 }
@@ -778,9 +785,11 @@ int toggle_micphone(void)
     myhook.use_mic ^= 1;
     if (myhook.use_mic) {
         int cc = 0;
-        int16_t *p = (uint16_t *)myhook.system->spu.audio.capture_buffer;
+        int16_t *p = (int16_t *)myhook.system->spu.audio.capture_buffer;
 
+#if !defined(T113)
         *myhook.capture_handle = 1;
+#endif
         myhook.system->microphone_status = 2;
 
         need_clean = 1;
@@ -796,6 +805,7 @@ int toggle_micphone(void)
             sizeof(int16_t) * buf_size
         );
     }
+    return 0;
 }
 
 #if defined(UT)
@@ -821,7 +831,7 @@ int init_hook(const char *home, size_t page, const char *path)
 {
     page_size = page;
 
-    trace("call %s(home=%p, page=%ld, path=\"%s\")\n", __func__, home, page, path);
+    trace("call %s(home=%p, page=%zu, path=\"%s\")\n", __func__, home, page, path);
 
     if (!home || !page) {
         error("invalid input");

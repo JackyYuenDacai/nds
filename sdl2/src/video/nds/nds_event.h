@@ -10,13 +10,15 @@
 
 #if defined(MINI)
 #define INPUT_DEV   "/dev/input/event0"
+#elif defined(T113)
+#define INPUT_DEV   (getenv("NDS_INPUT") ? getenv("NDS_INPUT") : "/dev/input/event0")
 #elif defined(XT897)
 #define INPUT_DEV   "/dev/input/event1"
 #define TOUCH_DEV   "/dev/input/event7"
 #define POWER_DEV   "/dev/input/event3"
 #endif
 
-#if defined(MINI)
+#if defined(MINI) || defined(T113)
 #define DEV_KEY_CODE_UP         103
 #define DEV_KEY_CODE_DOWN       108
 #define DEV_KEY_CODE_LEFT       105
@@ -204,7 +206,11 @@ typedef struct {
     SDL_sem *sem;
 
     struct {
+#if defined(T113)
+        _Atomic int running;
+#else
         int running;
+#endif
         SDL_Thread *id;
     } thread;
 } nds_event;

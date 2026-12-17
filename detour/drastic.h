@@ -118,7 +118,7 @@ typedef struct memory_struct memory_struct, *Pmemory_struct;
 
 typedef struct video_struct video_struct, *Pvideo_struct;
 
-typedef struct __jmp_buf_tag __jmp_buf_tag, *P__jmp_buf_tag;
+typedef struct nds_jmp_buf_tag nds_jmp_buf_tag, *P__jmp_buf_tag;
 
 typedef uchar uint8_t;
 
@@ -188,7 +188,7 @@ typedef struct texture_cache_struct texture_cache_struct, *Ptexture_cache_struct
 
 typedef struct capture_settings_struct capture_settings_struct, *Pcapture_settings_struct;
 
-typedef int __jmp_buf[64];
+typedef int nds_jmp_words[64];
 
 typedef void (*event_callback_type)(struct system_struct *, void *);
 
@@ -336,7 +336,7 @@ struct config_firmware_struct {
     u32 birthday_day;
 };
 
-struct __sigset_t {
+struct nds_sigset {
     ulong __val[32];
 };
 
@@ -4779,10 +4779,10 @@ struct cpu_struct {
     struct memory_interface_struct memory_interface;
 };
 
-struct __jmp_buf_tag {
-    __jmp_buf __jmpbuf;
+struct nds_jmp_buf_tag {
+    nds_jmp_words __jmpbuf;
     int __mask_was_saved;
-    struct __sigset_t __saved_mask;
+    struct nds_sigset __saved_mask;
     undefined field3_0x184;
     undefined field4_0x185;
     undefined field5_0x186;
@@ -5396,7 +5396,7 @@ struct spi_peripherals_struct {
     u16 control;
 };
 
-typedef struct __jmp_buf_tag jmp_buf[1];
+typedef struct nds_jmp_buf_tag nds_jmp_buf[1];
 
 struct system_struct {
     u64 frame_number;
@@ -6231,7 +6231,7 @@ struct system_struct {
     undefined field829_0x25b371f;
     struct memory_struct memory;
     struct video_struct video;
-    jmp_buf reset_jmp;
+    nds_jmp_buf reset_jmp;
     u64 real_frame_ticks_base;
     u64 virtual_frame_ticks;
     u32 cpu_cycle_adjustment;

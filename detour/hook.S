@@ -160,7 +160,7 @@ LAB_0808de60:
     /* 0808de6c 7f 10 a0 13 */ movne r1, #127
     /* 0808de70 7f 10 e0 03 */ mvneq r1, #127
     /* 0808de74 06 0a 23 e2 */ eor r0, r3, #0x6000
-    /* 0808de78 00 30 a0 11 */ cpyne r3, r0
+    /* 0808de78 00 30 a0 11 */ movne r3, r0
     /* 0808de7c 01 10 e2 e5 */ strb r1, [r2, #1]!
     /* 0808de80 0c 00 52 e1 */ cmp r2, r12
     /* 0808de84 f5 ff ff 1a */ bne LAB_0808de60

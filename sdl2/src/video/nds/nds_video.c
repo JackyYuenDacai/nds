@@ -17,7 +17,12 @@
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
-#include <json-c/json.h>
+#if defined(T113)
+#include "display.h"
+#if defined(T113_PERF)
+#include "perf.h"
+#endif
+#endif
 
 #if defined(UT)
 #include "unity_fixture.h"
@@ -45,6 +50,45 @@
 
 nds_video myvideo = { 0 };
 
+#if defined(T113)
+static pthread_mutex_t video_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t video_ready = PTHREAD_COND_INITIALIZER;
+
+static void queue_menu(void)
+{
+    pthread_mutex_lock(&video_lock);
+    myvideo.menu.update = 1;
+    pthread_cond_signal(&video_ready);
+    pthread_mutex_unlock(&video_lock);
+}
+
+// Keep lcd.update set through the entire draw, so the emulator cannot
+// recycle the worker's buffer. Never hold video_lock during a blit.
+static int wait_for_video(SDL_Surface **menu)
+{
+    pthread_mutex_lock(&video_lock);
+    *menu = NULL;
+    while (myvideo.thread.running) {
+        if (!myvideo.lcd.update && !myvideo.menu.update) {
+            pthread_cond_wait(&video_ready, &video_lock);
+            continue;
+        }
+        int sdl_menu = myvideo.menu.sdl2.enable;
+        if (sdl_menu || myvideo.menu.drastic.enable) {
+            // Release queued gameplay buffers before accepting a menu draw.
+            myvideo.lcd.update = 0;
+            if (myvideo.menu.update)
+                *menu = sdl_menu ? myvideo.cvt : myvideo.menu.drastic.frame;
+        }
+        myvideo.menu.update = 0;
+        if (*menu || myvideo.lcd.update) break;
+    }
+    int running = myvideo.thread.running;
+    pthread_mutex_unlock(&video_lock);
+    return running;
+}
+#endif
+
 extern nds_hook myhook;
 extern nds_event myevent;
 extern nds_config myconfig;
@@ -69,7 +113,7 @@ static int set_disp_mode(_THIS, SDL_VideoDisplay *, SDL_DisplayMode *);
 static int load_mask_file(void);
 #endif
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
 static int load_shader_file(const char *);
 #endif
 
@@ -1719,7 +1763,9 @@ int handle_drastic_menu(void)
         return 0;
     }
 
-#if defined(XT897)
+#if defined(T113)
+    queue_menu();
+#elif defined(XT897)
     myvideo.menu.update = 1;
 #else
     flush_lcd(
@@ -1885,6 +1931,9 @@ static int process_screen(void)
         myvideo.layout.redraw_bg -= 1;
     }
 
+#if defined(T113)
+    display_begin(cur_mode_sel);
+#endif
     for (idx = 0; idx < 2; idx++) {
         int pitch = 0;
         int show_pen = 0;
@@ -1927,7 +1976,7 @@ static int process_screen(void)
             draw_touch_pen(pixels, srt.w, pitch);
         }
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
         if ((idx == 0) &&
             myconfig.layout.swin.border &&
             ((cur_mode_sel == LAYOUT_MODE_N0) ||
@@ -1970,12 +2019,8 @@ static int process_screen(void)
 #endif
 
         if (need_update) {
-#if !defined(MINI)
-            int screen_w = SCREEN_W;
-#endif
-
 #if defined(XT897)
-            screen_w = WL_WIN_H;
+            int screen_w = WL_WIN_H;
 #endif
 
 #if defined(MINI)
@@ -1992,6 +2037,18 @@ static int process_screen(void)
 #endif
 
             flush_lcd(idx, pixels, srt, drt, pitch);
+#if defined(T113)
+            if (idx == 1 && cur_mode_sel <= LAYOUT_MODE_N1) {
+                int scale = myhook.sdl->DS_screens[0].hires_mode ? 2 : 1;
+                SDL_Rect src = {0, 0, NDS_W * scale, NDS_H * scale};
+                SDL_Rect dst = myvideo.layout.mode[cur_mode_sel].screen[0];
+                int pos = myconfig.layout.swin.pos;
+                if (pos == 0 || pos == 3) dst.x = SCREEN_W - dst.w;
+                if (pos == 2 || pos == 3) dst.y = SCREEN_H - dst.h;
+                flush_lcd(0, myvideo.lcd.virt_addr[myvideo.lcd.cur_sel ^ 1][0],
+                          src, dst, src.w * myhook.sdl->bytes_per_pixel);
+            }
+#endif
         }
     }
 
@@ -2251,7 +2308,12 @@ static void prehook_update_screen(void)
             _func(myconfig.swap_screen);
         }
     }
-    else if (myvideo.lcd.update == 0) {
+    else {
+        int busy = myvideo.lcd.update != 0;
+#if defined(T113_PERF)
+        perf_update(myhook.system->frame_number, busy);
+#endif
+        if (busy) return;
         myvideo.lcd.cur_sel ^= 1;
 
 #if !defined(UT)
@@ -2263,7 +2325,14 @@ static void prehook_update_screen(void)
 #endif
 
         trace("set lcd.update=1\n");
+#if defined(T113)
+        pthread_mutex_lock(&video_lock);
+#endif
         myvideo.lcd.update = 1;
+#if defined(T113)
+        pthread_cond_signal(&video_ready);
+        pthread_mutex_unlock(&video_lock);
+#endif
     }
 }
 
@@ -2461,7 +2530,7 @@ TEST(sdl2_video, strip_newline_char)
 
 static void* video_handler(void *param)
 {
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
     int cur_shader = -1;
     char tmp[MAX_PATH] = { 0 };
 #endif
@@ -2543,13 +2612,13 @@ static void* video_handler(void *param)
     );
 #endif
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
     alloc_lcd_virtual_mem();
 #endif
 
     trace("call %s()++\n", __func__);
 
-#if !defined(UT)
+#if !defined(UT) && !defined(T113)
     myvideo.thread.running = 1;
 #endif
 
@@ -2557,8 +2626,13 @@ static void* video_handler(void *param)
     myvideo.wl.ready = 1;
 #endif
 
+#if defined(T113)
+    SDL_Surface *menu;
+    while (wait_for_video(&menu)) {
+#else
     while (myvideo.thread.running) {
-#if !defined(MINI)
+#endif
+#if !defined(MINI) && !defined(T113)
         if ((myvideo.menu.sdl2.enable) || (myvideo.menu.drastic.enable)) {
             if (cur_shader != -1) {
                 cur_shader = -1;
@@ -2572,6 +2646,14 @@ static void* video_handler(void *param)
             }
         }
 
+#endif
+#if defined(T113)
+        if (menu) {
+            flush_lcd(TEXTURE_TMP, menu->pixels, menu->clip_rect, menu->clip_rect, menu->pitch);
+            flip_lcd();
+        }
+        else {
+#elif !defined(MINI)
         if ((myvideo.menu.sdl2.enable) || (myvideo.menu.drastic.enable)) {
             if (myvideo.menu.update) {
                 myvideo.menu.update = 0;
@@ -2622,11 +2704,19 @@ static void* video_handler(void *param)
 #endif
             trace("handle screen update\n");
 
+#if defined(T113_PERF)
+            uint64_t start = perf_us(CLOCK_MONOTONIC);
+#endif
             process_screen();
+#if defined(T113_PERF)
+            perf_finish_video(start);
+#endif
             myvideo.lcd.update = 0;
         }
 
+#if !defined(T113)
         usleep(0);
+#endif
     }
 
 #if defined(XT897)
@@ -2650,7 +2740,7 @@ static void* video_handler(void *param)
     wl_display_disconnect(myvideo.wl.display);
 #endif
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
     free_lcd_virtual_mem();
 #endif
 
@@ -2748,7 +2838,7 @@ TEST(sdl2_video, load_mask_file)
 #endif
 #endif
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
 static int load_shader_file(const char *name)
 {
     int r = 0;
@@ -3027,7 +3117,7 @@ TEST(sdl2_video, get_mask_cnt)
 #endif
 #endif
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
 static int get_shader_cnt(void)
 {
     char buf[MAX_PATH + 32] = { 0 };
@@ -3456,6 +3546,13 @@ int flush_lcd(int id, const void *pixels, SDL_Rect srt, SDL_Rect drt, int pitch)
         error("invalid input, pixels=%p\n", pixels);
         return -1;
     }
+
+#if defined(T113)
+    if (id == TEXTURE_TMP && srt.w == SCREEN_W && srt.h == SCREEN_H)
+        display_begin(-1);
+    display_draw(pixels, srt.w, srt.h, pitch, drt.x, drt.y, drt.w, drt.h);
+    return 0;
+#endif
 
     if (myvideo.menu.sdl2.enable || myvideo.menu.drastic.enable) {
 #if !defined(UT)
@@ -5335,7 +5432,7 @@ static int init_device(void)
         0
     );
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
     myvideo.max_shader = get_shader_cnt();
 #endif
 
@@ -5347,6 +5444,16 @@ static int init_device(void)
 
     enum_lang_file();
     enum_bg_file();
+#if defined(T113)
+    for (int i = 0; i <= LAYOUT_MODE_N15; ++i)
+        memcpy(myvideo.layout.mode[i].screen, def_layout_pos[i], sizeof(def_layout_pos[i]));
+    // Book layouts require rotation. Limit the framebuffer path to normal layouts.
+    myvideo.layout.max_mode = LAYOUT_MODE_N15;
+    if ((unsigned)myconfig.layout.mode.sel > LAYOUT_MODE_N15)
+        myconfig.layout.mode.sel = DEF_LAYOUT_MODE;
+    if ((unsigned)myconfig.layout.mode.alt > LAYOUT_MODE_N15)
+        myconfig.layout.mode.alt = DEF_LAYOUT_ALT;
+#endif
 
     load_lang_file();
     load_menu_res();
@@ -5357,7 +5464,9 @@ static int init_device(void)
     myvideo.layout.mask.max_cnt = get_mask_cnt();
 #endif
 
-#if !defined(UT)
+#if defined(T113)
+    alloc_lcd_virtual_mem();
+#elif !defined(UT)
     init_lcd();
 #endif
 
@@ -5388,7 +5497,13 @@ static int init_device(void)
     trace("hook prehook_savestate_post\n");
     r |= add_prehook(myhook.fun.savestate_post, prehook_savestate_post, NULL);
 
+#if defined(T113)
+    myvideo.thread.running = 1;
+    if (r || pthread_create(&myvideo.thread.id, NULL, video_handler, NULL))
+        fatal("Failed to initialize T113 video hooks or display thread\n");
+#else
     pthread_create(&myvideo.thread.id, NULL, video_handler, NULL);
+#endif
 
 #if defined(XT897)
     pthread_create(&myvideo.wl.thread.id, NULL, wl_disp_handler, NULL);
@@ -5477,9 +5592,16 @@ static int init_video(_THIS)
     mode.refresh_rate = 60;
     SDL_AddDisplayMode(&display, &mode);
 
+#if defined(T113)
+    if (!myhook.sdl || !myhook.system)
+        fatal("T113 requires libdtr preloaded by launch.sh\n");
+    if (display_open() < 0)
+        fatal("Unable to open T113 framebuffer\n");
+    display.current_mode = display.desktop_mode =
+        (SDL_DisplayMode){SDL_PIXELFORMAT_ARGB8888, SCREEN_W, SCREEN_H, 60, NULL};
+#endif
     SDL_AddVideoDisplay(&display, SDL_FALSE);
 #endif
-
     TTF_Init();
     init_device();
 
@@ -5516,7 +5638,14 @@ static int quit_device(void)
     trace("call %s()\n", __func__);
 
     trace("wait for video_handler complete\n");
+#if defined(T113)
+    pthread_mutex_lock(&video_lock);
+#endif
     myvideo.thread.running = 0;
+#if defined(T113)
+    pthread_cond_signal(&video_ready);
+    pthread_mutex_unlock(&video_lock);
+#endif
     pthread_join(myvideo.thread.id, &r);
     trace("completed\n");
 
@@ -5529,7 +5658,10 @@ static int quit_device(void)
     quit_event();
     quit_hook();
 
-#if !defined(UT)
+#if defined(T113)
+    free_lcd_virtual_mem();
+    display_close();
+#elif !defined(UT)
     quit_lcd();
 #endif
 
@@ -6268,7 +6400,7 @@ static int apply_sdl2_menu_setting(int cur_sel, int right_key, int is_lr)
 {
     trace("call %s(cur_sel=%d, right_key=%d)\n", __func__, cur_sel, right_key);
 
-#if !defined(MINI)
+#if !defined(MINI) && !defined(T113)
     if (myconfig.shader >= myvideo.max_shader) {
         myconfig.shader = 0;
     }
@@ -6678,7 +6810,9 @@ static int process_sdl2_setting(int key)
         }
 
         if (pre_cpu_core != myconfig.cpu_core) {
+#if !defined(T113)
             set_cpu_core(myconfig.cpu_core);
+#endif
             pre_cpu_core = myconfig.cpu_core;
         }
         myvideo.menu.sdl2.enable = 0;
@@ -6861,7 +6995,9 @@ static int process_sdl2_setting(int key)
     }
     draw_small_win(450, 360, mode, myvideo.cvt);
 
-#if defined(XT897)
+#if defined(T113)
+    queue_menu();
+#elif defined(XT897)
     myvideo.menu.update = 1;
 #else
     flush_lcd(

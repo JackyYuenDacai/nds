@@ -92,6 +92,11 @@ enum layout_mode_t {
 #define DEF_LAYOUT_ALT      LAYOUT_MODE_N1
 #endif
 
+#if defined(T113)
+#define DEF_LAYOUT_MODE     LAYOUT_MODE_N5
+#define DEF_LAYOUT_ALT      LAYOUT_MODE_N3
+#endif
+
 #if defined(XT897)
 #define DEF_STATE_PATH      "/opt/state/nds"
 #endif

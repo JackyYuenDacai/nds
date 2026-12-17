@@ -8,8 +8,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <linux/fb.h>
+#if !defined(T113)
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#endif
 
 #if defined(XT897) || defined(UT)
 #include <wayland-client.h>
@@ -71,7 +73,7 @@ typedef enum {
 #define MAX_CPU_CORE    2
 #endif
 
-#if defined(MINI)
+#if defined(MINI) || defined(T113)
 #define SCREEN_W        640
 #define SCREEN_H        480
 #define INIT_CPU_CORE   2
@@ -228,7 +230,11 @@ typedef struct {
 #endif
 
     struct {
+#if defined(T113)
+        _Atomic int update;
+#else
         int update;
+#endif
         bool show_fps;
         uint32_t status;
 
@@ -285,12 +291,20 @@ typedef struct {
         struct  {
             SDL_Surface *bg;
             SDL_Surface *cursor;
+#if defined(T113)
+            _Atomic bool enable;
+#else
             bool enable;
+#endif
             sdl2_menu_type_t type;
         } sdl2;
 
         struct {
+#if defined(T113)
+            _Atomic bool enable;
+#else
             bool enable;
+#endif
             SDL_Surface *bg0;
             SDL_Surface *bg1;
             SDL_Surface *no;

@@ -1,0 +1,19 @@
+# Standalone build. Never run Makefile.base clean on an installed emulator.
+.PHONY: all test bench perf
+all:
+	python3 t113/build.py
+
+test:
+	mkdir -p build/t113
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror t113/test_scaler.c -o build/t113/test_scaler
+	./build/t113/test_scaler
+
+HOSTCC ?= cc
+
+bench:
+	mkdir -p build/t113
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror t113/bench_scaler.c -o build/t113/bench_scaler
+	./build/t113/bench_scaler
+
+perf:
+	python3 t113/build.py --perf
