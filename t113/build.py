@@ -103,6 +103,7 @@ for name in ("drastic.cfg", "drastic.cf2"):
         data = data.replace(b"\nthreaded_3d = 0\n", b"\nthreaded_3d = 1\n")
     (stage / "config" / name).write_bytes(data)
 (stage / "launch.sh").write_bytes(Path("t113/launch.sh").read_text().encode())
+shutil.copyfile("t113/t113boy-alsa.conf", stage / "t113boy-alsa.conf")
 for path in ("launch.sh", "drastic", "panel-test"):
     (stage / path).chmod(0o755)
 for source in ("LICENSE", "freebios/LICENSE.txt", "sdl2/LICENSE.txt", "t113/README.md"):

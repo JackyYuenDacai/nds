@@ -10,6 +10,7 @@
 #include <linux/input.h>
 #if defined(T113)
 #include "display.h"
+#include "gamepad.h"
 #include <errno.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -523,6 +524,13 @@ static int handle_hotkey(void)
         set_key_bit(KEY_BIT_L2, 0);
     }
     else if (myevent.keypad.cur_bits & (1 << KEY_BIT_L2)) {
+#if defined(T113)
+        /* A working panel owns the stylus. Menu + L2 above still saves. */
+        if (touch_fd >= 0) {
+            set_key_bit(KEY_BIT_L2, 0);
+            return 0;
+        }
+#endif
         if ((myvideo.menu.sdl2.enable == 0) && (myvideo.menu.drastic.enable == 0)) {
             myevent.mode = (myevent.mode == NDS_KEY_MODE) ? NDS_TOUCH_MODE : NDS_KEY_MODE;
             set_key_bit(KEY_BIT_L2, 0);
@@ -947,12 +955,60 @@ TEST(sdl2_event, handle_touch_event)
 #endif
 #endif
 
+#if defined(T113)
+static int find_gamepad(struct gamepad *pad)
+{
+    DIR *dir = opendir("/dev/input");
+    if (!dir) return -1;
+    struct dirent *entry;
+    int fd = -1;
+    while ((entry = readdir(dir))) {
+        if (strncmp(entry->d_name, "event", 5)) continue;
+        fd = openat(dirfd(dir), entry->d_name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (pad_probe(fd, pad)) break;
+        close(fd);
+        fd = -1;
+    }
+    closedir(dir);
+    return fd;
+}
+
+static int read_gamepad(int *fd, struct gamepad *pad, short events)
+{
+    static const int keys[PAD_COUNT] = {
+        DEV_KEY_CODE_UP, DEV_KEY_CODE_DOWN, DEV_KEY_CODE_LEFT, DEV_KEY_CODE_RIGHT,
+        DEV_KEY_CODE_A, DEV_KEY_CODE_B, DEV_KEY_CODE_X, DEV_KEY_CODE_Y,
+        DEV_KEY_CODE_L1, DEV_KEY_CODE_R1, DEV_KEY_CODE_L2, DEV_KEY_CODE_R2,
+        DEV_KEY_CODE_START, DEV_KEY_CODE_SELECT, DEV_KEY_CODE_MENU
+    };
+    struct input_event ev;
+    unsigned before = pad_held(pad);
+    if ((events & (POLLHUP | POLLERR | POLLNVAL)) ||
+        read(*fd, &ev, sizeof(ev)) != sizeof(ev)) {
+        if (!(events & (POLLHUP | POLLERR | POLLNVAL)) &&
+            (errno == EAGAIN || errno == EINTR)) return 0;
+        close(*fd);
+        *fd = -1;
+        *pad = (struct gamepad){0};
+    } else pad_event(pad, &ev);
+    unsigned held = pad_held(pad);
+    for (int i = 0; i < PAD_COUNT; i++)
+        if ((before ^ held) & (1u << i)) update_key_bit(keys[i], (held >> i) & 1);
+    return before != held;
+}
+#endif
+
 int input_handler(void *data)
 {
     int rk = 0;
     int rj = 0;
 #if !defined(T113)
     int sleep_us = 10000;
+#else
+    struct gamepad pad = {0};
+    int pad_fd = -1;
+    Uint32 last_scan = SDL_GetTicks() - 1000;
 #endif
     struct input_event ev = {{ 0 }};
 
@@ -988,10 +1044,14 @@ int input_handler(void *data)
 #if defined(T113)
         // Wait outside the input semaphore. The timeout bounds shutdown
         // latency, while queued evdev events wake the thread immediately.
-        struct pollfd keypad = {myevent.fd, POLLIN, 0};
-        int ready = poll(&keypad, 1, 50);
+        if (pad_fd < 0 && SDL_GetTicks() - last_scan >= 1000) {
+            pad_fd = find_gamepad(&pad);
+            last_scan = SDL_GetTicks();
+        }
+        struct pollfd inputs[] = {{myevent.fd, POLLIN, 0}, {pad_fd, POLLIN, 0}};
+        int ready = poll(inputs, 2, 50);
         if (!ready || (ready < 0 && errno == EINTR)) continue;
-        if (ready < 0 || !(keypad.revents & POLLIN)) {
+        if (ready < 0 || (inputs[0].revents & (POLLHUP | POLLERR | POLLNVAL))) {
             error("T113 keypad disconnected\n");
             break;
         }
@@ -1002,7 +1062,12 @@ int input_handler(void *data)
 
         memset(&ev, 0, sizeof(ev));
 
+#if defined(T113)
+        rj = inputs[1].revents ? read_gamepad(&pad_fd, &pad, inputs[1].revents) : 0;
+        rk = inputs[0].revents ? get_input_key_code(myevent.fd, &ev) : 0;
+#else
         rk = get_input_key_code(myevent.fd, &ev);
+#endif
         if (rk > 0) {
             trace("code=%d, value=%d\n", ev.code, ev.value);
             update_key_bit(ev.code, ev.value);
@@ -1029,6 +1094,9 @@ int input_handler(void *data)
 #endif
     }
     
+#if defined(T113)
+    if (pad_fd >= 0) close(pad_fd);
+#endif
     return 0;
 }
 
@@ -1107,10 +1175,6 @@ TEST(sdl2_event, init_event)
 
 void quit_event(void)
 {
-#if defined(T113)
-    if (touch_fd >= 0) close(touch_fd);
-    touch_fd = -1;
-#endif
     trace("call %s()\n", __func__);
 
     myevent.thread.running = 0;
@@ -1119,6 +1183,10 @@ void quit_event(void)
         SDL_WaitThread(myevent.thread.id, NULL);
     }
     trace("completed\n");
+#if defined(T113)
+    if (touch_fd >= 0) close(touch_fd);
+    touch_fd = -1;
+#endif
 
     if (myevent.sem) {
         SDL_DestroySemaphore(myevent.sem);

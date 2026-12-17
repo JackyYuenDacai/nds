@@ -28,16 +28,31 @@ of black on either side and a 4-pixel gap. The test exercises a 32-bit
 upper screen and a 16-bit RGB565 lower screen. The menu uses a centered
 1080 × 810 canvas.
 
+## Sound on T113Boy
+
+On a T113Boy with the audiocodec card and Soft Volume Master, the launcher
+uses a private ALSA profile for playback. The core requests stereo at
+44.1 kHz with 8,192 frames and a 2,048-frame period. The handheld’s
+48 kHz mixer previously offered only 3,763 frames at the game rate.
+The private profile retains the volume control and uses the codec
+exclusively while the game runs. An existing ALSA_CONFIG_PATH takes
+precedence. For shared playback or if the device is busy, run
+`NDS_AUDIO=system ./launch.sh /path/to/game.nds`.
+
 ## Hardware scaling
 
-The default `NDS_G2D=auto` targets the [T113 Linux 5.4 enhanced bitblt API](https://github.com/MYIR-ALLWINNER/myir-t1-kernel/blob/develop-yt113x-L5.4.61/include/linux/g2d_driver.h).
+The launcher defaults to software scaling (`NDS_G2D=0`). Keep it enabled
+on T113Boy. On its Linux 5.4 display driver a failed DMA-BUF probe can
+leave the framebuffer unusable until reboot.
+
+On boards with a compatible framebuffer export, `NDS_G2D=auto` targets the [T113 Linux 5.4 enhanced bitblt API](https://github.com/MYIR-ALLWINNER/myir-t1-kernel/blob/develop-yt113x-L5.4.61/include/linux/g2d_driver.h).
 It requires /dev/g2d with mixer support, [fbdev DMA-BUF export](https://github.com/MYIR-ALLWINNER/myir-t1-kernel/blob/develop-yt113x-L5.4.61/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c),
 and a contiguous DMA heap (linux,cma or reserved) or a Linux 5.4 ION DMA
 heap. ION system memory is used only when the G2D IOMMU group is visible
 in sysfs or you explicitly set NDS_G2D_IOMMU=1 on a board known to have
 G2D IOMMU translation. Leave this override unset when unsure.
 
-Run `./launch.sh --panel-test` on the device. Look for **T113 G2D scaling
+On a compatible board run `NDS_G2D=auto ./launch.sh --panel-test`. Look for **T113 G2D scaling
 active (DMA-BUF)** after the startup color and scaling probe. If the probe
 or a later hardware blit fails, the program logs the reason and switches
 to software. Check both screens and the log. To force the CPU path, use
@@ -85,7 +100,9 @@ SDL2_image and SDL2_ttf from this repository. No ROMs are included.
 
 ## Display and controls
 
-The defaults are NDS_FB=/dev/fb0, NDS_INPUT=/dev/input/event0 and NDS_SCALE=fit.
+The launcher defaults to NDS_FB=/dev/fb0 and NDS_SCALE=fit. It detects a
+PMHID keypad or keyboard and the T113Boy touch_sub_dev touchscreen.
+It falls back to /dev/input/event0 for the keypad. Explicit paths take precedence.
 Use a packed true-color framebuffer with RGB565, BGR565, XRGB8888 or XBGR8888.
 The scaler reads the visible resolution, offsets and line length from fbdev.
 The optional NDS_SCALE=fill stretches the stacked screens to 1080 × 620 each.
@@ -101,7 +118,7 @@ NDS_INPUT=/dev/input/event2 NDS_TOUCH=/dev/input/event4 ./launch.sh /roms/game.n
 
 The optional touchscreen expects portrait-oriented ABS_X/Y with BTN_TOUCH
 or a type-B multitouch device using slot zero. It maps gameplay in N05 and
-N03 only, following screen swap and ignoring margins. Leave NDS_TOUCH unset
+N03 only, following screen swap and ignoring margins. Set `NDS_TOUCH=""`
 for keypad-only play. The keyboard defaults use Linux EV_KEY codes.
 
 | Function | Key |
@@ -111,14 +128,25 @@ for keypad-only play. The keyboard defaults use Linux EV_KEY codes.
 | L1, R1 | E, T |
 | L2, R2 | Tab, Backspace |
 | Start, Select, Menu | Enter, right Ctrl, Esc |
-| Toggle stylus mode | L2, then arrows to move and A to press |
+| Toggle stylus mode (keypad-only) | L2, then arrows to move and A to press |
 | Settings | Menu + Start |
 | Cycle layout | Menu + Left or Right |
 | Save, load | Menu + L2, Menu + R2 |
 | Exit | Menu + L1 |
 
 Adapt the T113 key definitions in sdl2/src/video/nds/nds_event.h for a
-different GPIO keypad. Analog axes and gamepad button codes need mapping.
+different GPIO keypad.
+
+With a working touchscreen only the panel controls the stylus. L2 alone
+cannot redirect the D-pad or A button to the touchscreen. Menu + L2
+still saves. If the panel is unavailable, L2 toggles the button stylus.
+
+One Linux gamepad can connect or reconnect during play. The D-pad and
+left stick both move. On a DualShock 4, Cross, Circle, Triangle and Square
+map to A, B, X and Y. Options is Start, Share is Select and PS is Menu.
+L1, R1, L2 and R2 correspond to the shoulder controls above.
+The gamepad test in `make -f Makefile.t113 test` requires Linux input headers.
+
 This port uses single-buffer updates. Tearing is possible.
 Shaders, mask effects, rotated book layouts,
 CPU hotplug and overlay transparency are not implemented on this target.
