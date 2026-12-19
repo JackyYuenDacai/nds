@@ -1,7 +1,7 @@
 # T113-S4 portrait Linux port
 
 This build uses the bundled ARMHF DraStic core, the NDS SDL2 fork, native ALSA
-and Allwinner G2D or software scaling to a Linux framebuffer. The board must already
+and hardware or software scaling to a Linux framebuffer. The board must already
 drive the panel in portrait orientation. The port does not initialize the OLED
 controller, set DSI timings or change the video mode.
 
@@ -23,8 +23,8 @@ cd drastic
 The standalone panel test draws a warm upper screen and a blue lower screen
 with a white border and circle on each for five seconds, then clears the
 visible framebuffer. It does not start DraStic. On 1080 × 1240 the circles
-should look round and the screens should measure 824 × 618 with 128 pixels
-of black on either side and a 4-pixel gap. The test exercises a 32-bit
+should look round. Expect about 823 × 617 per screen with a six-pixel gap
+using the Display Engine, or 824 × 618 with a four-pixel gap in software. The test exercises a 32-bit
 upper screen and a 16-bit RGB565 lower screen. The menu uses a centered
 1080 × 810 canvas.
 
@@ -41,9 +41,18 @@ precedence. For shared playback or if the device is busy, run
 
 ## Hardware scaling
 
-The launcher defaults to software scaling (`NDS_G2D=0`). Keep it enabled
-on T113Boy. On its Linux 5.4 display driver a failed DMA-BUF probe can
-leave the framebuffer unusable until reboot.
+On T113Boy the port uses the Allwinner Display Engine with two RGB565
+framebuffer pages. Keep `NDS_G2D=0`. The Display Engine requires no DMA-BUF
+export, which can break the framebuffer on this Linux 5.4 kernel.
+
+N05 places two native 256 × 192 screens in a centered 336 × 386 crop.
+N03 centers one screen in 256 × 294. Touch follows the active crop and
+screen swap. In N05, `NDS_SCALE=fill` requests a stretched 256 × 384 crop.
+The panel stays at 1080 × 1240. The display worker releases the emulator
+buffers before panning at vblank and verifies the first crop of each layout
+in sysfs. Look for `NDS DE:` in stderr. Menus, overlays, high-resolution
+rendering and unsupported displays use software scaling. Set `NDS_DE=0`
+to disable this path. Test with `./launch.sh --panel-test` first.
 
 On boards with a compatible framebuffer export, `NDS_G2D=auto` targets the [T113 Linux 5.4 enhanced bitblt API](https://github.com/MYIR-ALLWINNER/myir-t1-kernel/blob/develop-yt113x-L5.4.61/include/linux/g2d_driver.h).
 It requires /dev/g2d with mixer support, [fbdev DMA-BUF export](https://github.com/MYIR-ALLWINNER/myir-t1-kernel/blob/develop-yt113x-L5.4.61/drivers/video/fbdev/sunxi/disp2/disp/dev_fb.c),
@@ -56,9 +65,9 @@ On a compatible board run `NDS_G2D=auto ./launch.sh --panel-test`. Look for **T1
 active (DMA-BUF)** after the startup color and scaling probe. If the probe
 or a later hardware blit fails, the program logs the reason and switches
 to software. Check both screens and the log. To force the CPU path, use
-`NDS_G2D=0 ./launch.sh --panel-test` or prefix the normal game command the
+`NDS_DE=0 NDS_G2D=0 ./launch.sh --panel-test` or prefix the normal game command the
 same way. For an A/B comparison use the performance build with the same game
-scene, settings and N05 layout, changing only NDS_G2D.
+scene, settings and N05 layout, changing only the scaler under test.
 
 The CPU copies each changed screen into one reusable DMA buffer.
 G2D scales and writes directly to the exported framebuffer, handling format
@@ -76,8 +85,9 @@ rendering glitches, set it back to `0` and restart. Check for per-game
 overrides when comparing. Threading can add overhead in some games.
 
 In N05 and N03 the display worker compares each packed native screen with
-its last displayed pixels. Identical screens skip DMA copies, G2D calls and
-framebuffer writes. The software scaler redraws only changed groups of eight
+its previous source pixels. The Display Engine tracks modified rows for
+each page so alternating pages stay current. Unchanged frames skip panning.
+The other paths skip copies and blits for identical screens. The software scaler redraws only changed groups of eight
 source rows. If every group changes on four consecutive comparisons, that
 screen bypasses comparisons and snapshot copies for the next 16 updates.
 The two snapshots use up to 384 KiB. Menus, overlays, layout
@@ -190,7 +200,7 @@ game settings and CPU clock. Avoid menus, state loads and fast-forward.
 Every five seconds the diagnostic build reports emulated DS frames/s,
 submitted screen updates/s after DraStic frameskip, completed video passes/s,
 updates missed because the display worker was busy, mean video processing
-time per pass in ms, total process CPU (100% equals one core) and unchanged
+time per pass in ms (excluding the Display Engine pan), total process CPU (100% equals one core) and unchanged
 individual screens skipped per second (`reused`, up to two per N05 pass).
 The video counter includes passes where both screens were unchanged.
 These are software completions, not measured OLED refreshes. The first

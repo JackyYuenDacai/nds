@@ -10,6 +10,8 @@
 #include "common.h"
 #include "display.h"
 #include "g2d.h"
+#include "native.h"
+#include "t113_crop.h"
 
 static framebuffer fb;
 static void *mapping = MAP_FAILED;
@@ -33,8 +35,133 @@ static void invalidate_screens(void)
     invalidate_cache(&previous[1]);
 }
 
+/* The display thread owns all page state except the published touch layout.
+ * A pan waits for vblank, so release the emulator buffers before presenting. */
+static struct {
+    int fd, front, layout, armed, mask, check, touch;
+    unsigned dirty, changed;
+    uint32_t stale[2][2]; // [page][screen] bands changed since this page was visible
+    struct native_layout view;
+    struct fb_var_screeninfo full;
+} de = {.fd=-1, .layout=-1, .touch=-1};
+
+static int de_open(int fd, struct fb_fix_screeninfo f, struct fb_var_screeninfo v)
+{
+    struct fb_var_screeninfo active;
+    const char *enable = getenv("NDS_DE"), *g2d = getenv("NDS_G2D");
+    if ((enable && !strcmp(enable,"0")) || !g2d || strcmp(g2d,"0") ||
+        access("/dev/disp", F_OK) || v.xres != 1080 || v.yres != 1240 ||
+        v.xoffset || v.yoffset || v.xres_virtual != 1080 || v.yres_virtual < 2480 ||
+        v.bits_per_pixel != 16 || v.red.offset != 11 || f.line_length != 2160 ||
+        f.smem_len < 2480*2160 || !f.ypanstep || 1240 % f.ypanstep ||
+        !t113_read_crop(&v, &active) || active.xres != v.xres || active.yres != v.yres)
+        return 0;
+    de.fd = fd;
+    de.full = v;
+    de.front = 0;
+    return 1;
+}
+
+static void de_restore(void)
+{
+    if (de.layout < 0) return;
+    if (ioctl(de.fd, FBIOPAN_DISPLAY, &de.full) < 0)
+        perror("NDS restore framebuffer");
+    de.front = de.armed = de.mask = 0;
+    de.layout = -1;
+    __atomic_store_n(&de.touch, -1, __ATOMIC_RELEASE);
+    mode = -2; // Force software to repaint both screens and borders.
+}
+
+void display_game_begin(int layout, int allow_native)
+{
+    if (!allow_native || de.fd < 0 ||
+        (layout != LAYOUT_MODE_N5 && layout != LAYOUT_MODE_N3)) {
+        display_begin(layout);
+        return;
+    }
+    if (layout != de.layout) {
+        de.view = native_layout(layout == LAYOUT_MODE_N5, fill);
+        de.layout = layout;
+        invalidate_screens();
+        for (int p=0; p<2; p++) de.stale[p][0] = de.stale[p][1] = ALL_BANDS;
+        de.dirty = 3;
+        de.check = 1;
+    }
+    de.changed = 0;
+    de.armed = 1;
+    de.mask = 0;
+    mode = layout;
+}
+
+static int de_draw(const void *pixels, int width, int height, int pitch,
+                   int y, int w, int h)
+{
+    int stacked = de.layout == LAYOUT_MODE_N5;
+    if (width != 256 || height != 192 || (pitch != 512 && pitch != 1024) ||
+        !pixels || w != (stacked ? 320 : 640) || h != (stacked ? 240 : 480))
+        return 0;
+    int screen = !stacked || y != 0;
+    unsigned back = de.front ^ 1;
+    uint8_t *page = (uint8_t *)mapping + back * fb.stride * fb.height;
+    if (de.dirty & (1u << back)) {
+        for (int i = 0; i < de.view.h; i++)
+            memset(page+i*fb.stride, 0, de.view.w*2);
+        de.dirty &= ~(1u << back);
+    }
+    int bytes = pitch / 256;
+    uint32_t changes = reuse ? changed_bands(&previous[screen], pixels, bytes) : ALL_BANDS;
+    de.changed |= changes;
+    de.stale[de.front][screen] |= changes;
+    uint32_t redraw = changes | de.stale[back][screen];
+    if (redraw) {
+        native_copy(page, fb.stride, de.view.screen[screen], pixels, bytes, redraw);
+        de.stale[back][screen] = 0;
+    }
+#if defined(T113_PERF)
+    else __atomic_fetch_add(&reused, 1, __ATOMIC_RELAXED);
+#endif
+    de.mask |= 1 << screen;
+    return 1;
+}
+
+void display_present(void)
+{
+    if (!de.armed) return;
+    de.armed = 0;
+    if (de.mask != (de.layout == LAYOUT_MODE_N5 ? 3 : 2)) {
+        invalidate_screens();
+        return;
+    }
+    if (!de.changed) return;
+    struct fb_var_screeninfo pan = de.full;
+    pan.xres = de.view.w;
+    pan.yres = de.view.h;
+    pan.yoffset = (de.front ^ 1) * de.full.yres;
+    if (ioctl(de.fd, FBIOPAN_DISPLAY, &pan) < 0) goto fail;
+    de.front ^= 1;
+    if (de.check) {
+        struct fb_var_screeninfo actual, full = de.full;
+        full.yoffset = pan.yoffset;
+        if (!t113_read_crop(&full, &actual) ||
+            actual.xres != pan.xres || actual.yres != pan.yres) goto fail;
+        de.check = 0;
+        fprintf(stderr,"NDS DE: %ux%u crop, 1080x1240 output\n",pan.xres,pan.yres);
+        __atomic_store_n(&de.touch, de.layout, __ATOMIC_RELEASE);
+    }
+    return;
+fail:
+    fprintf(stderr,"NDS DE unavailable, reverting to software\n");
+    de_restore();
+    close(de.fd);
+    de.fd = -1;
+}
+
 void display_close(void)
 {
+    de_restore();
+    if (de.fd >= 0) close(de.fd);
+    de.fd = -1;
     t113_g2d_close();
     if (mapping != MAP_FAILED) munmap(mapping, length);
     mapping = MAP_FAILED;
@@ -102,6 +229,7 @@ int display_open(void)
     viewport screen = fit_display(fb.width, fb.height, 1, fill);
     fprintf(stderr, "T113 fbdev %dx%d, %u bpp, stacked screens %dx%d\n",
             fb.width, fb.height, v.bits_per_pixel, screen.w, screen.h);
+    if (de_open(fd, f, v)) return 0;
     t113_g2d_open(fd, &fb, v.xoffset, v.yoffset);
     close(fd);
     return 0;
@@ -109,6 +237,7 @@ int display_open(void)
 
 void display_begin(int next)
 {
+    de_restore();
     if (!fb.base || mode == next) return;
     mode = next;
     invalidate_screens();
@@ -122,6 +251,8 @@ int display_touch(int layout, int swapped, int x, int y, int *dx, int *dy)
     if (layout != LAYOUT_MODE_N5 && (layout != LAYOUT_MODE_N3 || swapped))
         return 0;
     int stacked = layout == LAYOUT_MODE_N5;
+    if (__atomic_load_n(&de.touch, __ATOMIC_ACQUIRE) == layout)
+        return native_touch(native_layout(stacked, fill), swapped, x, y, dx, dy);
     viewport box = fit_display(fb.width, fb.height, stacked, stacked && fill);
     if (stacked && !swapped) box.y = fb.height - box.h;
     return map_touch(box, x * fb.width / 65536, y * fb.height / 65536, dx, dy);
@@ -131,6 +262,10 @@ void display_draw(const void *pixels, int width, int height, int pitch,
                   int x, int y, int w, int h)
 {
     if (!fb.base || width <= 0) return;
+    if (de.armed) {
+        if (de_draw(pixels,width,height,pitch,y,w,h)) return;
+        display_begin(mode);
+    }
     viewport dst = fit_display(fb.width, fb.height, 0, 0);
     // N05 uses the full portrait height. Other layouts and menu surfaces
     // have coordinates in the original 640 x 480 virtual canvas.

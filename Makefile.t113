@@ -7,6 +7,8 @@ test:
 	mkdir -p build/t113
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror t113/test_scaler.c -o build/t113/test_scaler
 	./build/t113/test_scaler
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Icommon -DT113 t113/test_display.c t113/g2d.c -o build/t113/test_display
+	./build/t113/test_display
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror t113/test_gamepad.c -o build/t113/test_gamepad
 	./build/t113/test_gamepad
 

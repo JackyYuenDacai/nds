@@ -1932,7 +1932,9 @@ static int process_screen(void)
     }
 
 #if defined(T113)
-    display_begin(cur_mode_sel);
+    display_game_begin(cur_mode_sel, show_info <= 0 &&
+        !(myvideo.lcd.show_fps && myvideo.fps) &&
+        !myhook.sdl->DS_screens[0].hires_mode && !myhook.sdl->DS_screens[1].hires_mode);
 #endif
     for (idx = 0; idx < 2; idx++) {
         int pitch = 0;
@@ -2712,6 +2714,9 @@ static void* video_handler(void *param)
             perf_finish_video(start);
 #endif
             myvideo.lcd.update = 0;
+#if defined(T113)
+            display_present();
+#endif
         }
 
 #if !defined(T113)

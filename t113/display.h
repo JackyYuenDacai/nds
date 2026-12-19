@@ -4,6 +4,8 @@
 int display_open(void);
 void display_close(void);
 void display_begin(int mode);
+void display_game_begin(int layout, int allow_native);
+void display_present(void);
 #if defined(T113_PERF)
 unsigned display_reused(void);
 #endif
